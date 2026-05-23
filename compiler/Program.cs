@@ -1,5 +1,9 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
 
 namespace compiler
 {
@@ -7,72 +11,137 @@ namespace compiler
     {
         static void Main(string[] args)
         {
-            Console.WriteLine("=== Запуск тестирования модуля ввода-вывода ===\n");
+            Console.WriteLine("КОМПИЛЯТОР ПАСКАЛЯ\n");
+            string inputFile = GetInputFile();
+            if (inputFile == null)
+            {
+                return;
+            }
 
-            RunStandardTest();
-            RunEmptyFileTest();
-            RunErrorOverflowTest();
+            Console.WriteLine("\n=== СОДЕРЖИМОЕ ФАЙЛА ===");
+            ShowFileContent(inputFile);
 
-            Console.WriteLine("\nВсе тесты завершены. Нажмите Enter для выхода...");
-            Console.ReadLine();
+            Console.WriteLine("\n=== ЛЕКСИЧЕСКИЙ АНАЛИЗ ===");
+            string outputFile = Path.ChangeExtension(inputFile, ".tokens.txt");
+            LexicalAnalysis(inputFile, outputFile);
+
+            Console.WriteLine("\n=== СИНТАКСИЧЕСКИЙ И СЕМАНТИЧЕСКИЙ АНАЛИЗ ===");
+            SyntaxAnalysis(inputFile);
+
+            Console.WriteLine("\nНажмите любую клавишу для выхода...");
+            Console.ReadKey();
         }
 
-        private static void RunStandardTest()
+        static string GetInputFile()
         {
-            Console.WriteLine("--- ТЕСТ 1: Стандартный файл с симуляцией ошибки ---");
-            string filePath = "test_standard.pas";
-            File.WriteAllText(filePath,
-@"program Test;
-var
-  x: integer;
-begin
-  x := 10;
-  if x > 5 then
-end.");
-
-            InputOutput.Init(filePath);
-
-            while (!InputOutput.IsEOF)
+            while (true)
             {
-                if (InputOutput.PositionNow.LineNumber == 5 && InputOutput.PositionNow.CharNumber == 5)
+                Console.Write("Введите путь к файлу с программой на Паскале: ");
+                string path = Console.ReadLine()?.Trim();
+
+                if (string.IsNullOrEmpty(path))
                 {
-                    InputOutput.Error(51, InputOutput.PositionNow);
+                    Console.WriteLine("Путь не может быть пустым.");
+                    continue;
                 }
 
-                InputOutput.NextCh();
+                if (!File.Exists(path))
+                {
+                    Console.WriteLine($"Ошибка: файл '{path}' не найден.");
+                    continue;
+                }
+
+                return path;
             }
-            Console.WriteLine();
         }
 
-        private static void RunEmptyFileTest()
+        static void ShowFileContent(string filePath)
         {
-            Console.WriteLine("--- ТЕСТ 2: Пустой файл ---");
-            string filePath = "test_empty.pas";
-            File.WriteAllText(filePath, "");
+            string[] lines = File.ReadAllLines(filePath);
+            Console.WriteLine($"Файл: {Path.GetFileName(filePath)}");
+            Console.WriteLine($"Строк: {lines.Length}");
+            Console.WriteLine(new string('-', 40));
 
-            InputOutput.Init(filePath);
-
-            while (!InputOutput.IsEOF)
+            for (int i = 0; i < lines.Length; i++)
             {
-                InputOutput.NextCh();
+                Console.WriteLine($"{i + 1,3}: {lines[i]}");
             }
-            Console.WriteLine();
+            Console.WriteLine(new string('-', 40));
         }
 
-        private static void RunErrorOverflowTest()
+        static void LexicalAnalysis(string inputFile, string outputFile)
         {
-            Console.WriteLine("--- ТЕСТ 3: Превышение лимита ошибок (больше 9) ---");
-            string filePath = "test_errors.pas";
-            File.WriteAllText(filePath, "строка с кучей ошибок");
+            InputOutput.Init(inputFile);
+            LexicalAnalyzer lexer = new LexicalAnalyzer();
 
-            InputOutput.Init(filePath);
+            string tokenCodes = "";
+            int count = 0;
 
-            while (!InputOutput.IsEOF)
+            Console.WriteLine("Токены:");
+            Console.WriteLine(new string('-', 40));
+
+            TokenType token = lexer.NextSym();
+            while (token != TokenType.Eof && token != TokenType.Unknown)
             {
-                InputOutput.Error(99, InputOutput.PositionNow);
-                InputOutput.NextCh();
+                string code = ((byte)token).ToString();
+                tokenCodes += code + " ";
+                count++;
+
+                string desc = GetTokenDescription(token, lexer);
+                Console.WriteLine($"{count,3}: {desc} (код: {code})");
+
+                token = lexer.NextSym();
             }
-            Console.WriteLine();
+
+            Console.WriteLine(new string('-', 40));
+            Console.WriteLine($"Всего токенов: {count}");
+
+            File.WriteAllText(outputFile, tokenCodes.Trim());
+            Console.WriteLine($"Коды токенов сохранены в: {outputFile}");
+        }
+
+        static string GetTokenDescription(TokenType token, LexicalAnalyzer lexer)
+        {
+            switch (token)
+            {
+                case TokenType.Ident:
+                    return $"идентификатор '{lexer.CurrentLexeme}'";
+                case TokenType.IntC:
+                    return $"целое число '{lexer.CurrentLexeme}'";
+                case TokenType.FloatC:
+                    return $"вещественное число '{lexer.CurrentLexeme}'";
+                case TokenType.StringC:
+                    return $"строка '{lexer.CurrentLexeme}'";
+                default:
+                    return $"'{lexer.CurrentLexeme}'";
+            }
+        }
+
+        static void SyntaxAnalysis(string inputFile)
+        {
+            InputOutput.Init(inputFile);
+            LexicalAnalyzer lexer = new LexicalAnalyzer();
+            SyntaxAnalyzer parser = new SyntaxAnalyzer(lexer);
+
+            parser.Parse();
+
+            Console.WriteLine(new string('-', 40));
+
+            if (InputOutput.Errors.Count > 0)
+            {
+                Console.WriteLine($"Найдено ошибок: {InputOutput.Errors.Count}");
+                foreach (var error in InputOutput.Errors)
+                {
+                    string desc = InputOutput.GetErrorDescription(error.ErrorCode);
+                    Console.WriteLine($"  Строка {error.ErrorPosition.LineNumber}, " +
+                                      $"позиция {error.ErrorPosition.CharNumber}: " +
+                                      $"ошибка {error.ErrorCode} ({desc})");
+                }
+            }
+            else
+            {
+                Console.WriteLine("Ошибок не найдено.");
+            }
         }
     }
 }

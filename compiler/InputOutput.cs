@@ -1,25 +1,28 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
 
 namespace compiler
 {
-    public struct TextPosition
+    public readonly struct TextPosition
     {
-        public uint LineNumber { get; set; }
-        public byte CharNumber { get; set; }
+        public uint LineNumber { get; }
+        public byte CharNumber { get; }
 
-        public TextPosition(uint lineNumber = 0, byte charNumber = 0)
+        public TextPosition(uint lineNumber, byte charNumber)
         {
             LineNumber = lineNumber;
             CharNumber = charNumber;
         }
     }
 
-    public struct Err
+    public readonly struct Err
     {
-        public TextPosition ErrorPosition { get; set; }
-        public byte ErrorCode { get; set; }
+        public TextPosition ErrorPosition { get; }
+        public byte ErrorCode { get; }
 
         public Err(TextPosition errorPosition, byte errorCode)
         {
@@ -28,25 +31,36 @@ namespace compiler
         }
     }
 
-    internal class InputOutput
+    internal static class InputOutput
     {
         private const byte MaxErrors = 9;
+        private const byte MaxErrorsPerLine = 3;
 
-        public static char Ch { get; set; }
-        public static TextPosition PositionNow { get; set; } = new TextPosition();
-        public static List<Err> Errors { get; } = new List<Err>();
-        public static bool IsEOF { get; private set; } = false;
+        public static char Ch { get; private set; }
+        public static TextPosition PositionNow { get; private set; }
+        public static List<Err> Errors { get; }
+        public static bool IsEOF { get; private set; }
 
         private static string _line;
-        private static byte _lastInLine = 0;
+        private static byte _lastInLine;
         private static StreamReader _file;
-        private static uint _errCount = 0;
+        private static uint _errCount;
+        private static readonly List<Err> _currentLineErrors;
+
+        static InputOutput()
+        {
+            Errors = new List<Err>();
+            _currentLineErrors = new List<Err>();
+            _line = string.Empty;
+            IsEOF = true;
+        }
 
         public static void Init(string filePath)
         {
             IsEOF = false;
             _errCount = 0;
             Errors.Clear();
+            _currentLineErrors.Clear();
 
             if (File.Exists(filePath))
             {
@@ -54,62 +68,99 @@ namespace compiler
                 PositionNow = new TextPosition(1, 0);
                 ReadNextLine();
 
-                if (!IsEOF)
+                if (!IsEOF && _line.Length > 0)
                 {
                     Ch = _line[0];
+                }
+                else
+                {
+                    IsEOF = true;
+                    Ch = '\0';
                 }
             }
             else
             {
                 Console.WriteLine($"Ошибка: Файл {filePath} не найден!");
                 IsEOF = true;
+                Ch = '\0';
             }
         }
 
         public static void NextCh()
         {
-            if (IsEOF) return;
+            if (IsEOF)
+            {
+                Ch = '\0';
+                return;
+            }
 
             var currentPos = PositionNow;
 
-            if (currentPos.CharNumber == _lastInLine)
+            if (currentPos.CharNumber >= _lastInLine)
             {
                 ListThisLine();
-
-                if (Errors.Count > 0)
-                {
-                    ListErrors();
-                }
-
+                ListCurrentLineErrors();
                 ReadNextLine();
-                currentPos.LineNumber++;
-                currentPos.CharNumber = 0;
+
+                if (!IsEOF)
+                {
+                    PositionNow = new TextPosition(currentPos.LineNumber + 1, 0);
+                }
+                else
+                {
+                    Ch = '\0';
+                    return;
+                }
             }
             else
             {
-                currentPos.CharNumber++;
+                PositionNow = new TextPosition(currentPos.LineNumber, (byte)(currentPos.CharNumber + 1));
             }
 
-            PositionNow = currentPos;
-
-            if (!IsEOF)
+            if (!IsEOF && PositionNow.CharNumber < _line.Length)
             {
                 Ch = _line[PositionNow.CharNumber];
             }
+            else
+            {
+                Ch = '\0';
+            }
+        }
+
+        public static char PeekCh()
+        {
+            if (IsEOF)
+            {
+                return '\0';
+            }
+            int nextIndex = PositionNow.CharNumber + 1;
+            return nextIndex < _line.Length ? _line[nextIndex] : '\0';
         }
 
         private static void ListThisLine()
         {
-            Console.WriteLine($"{PositionNow.LineNumber,4} | {_line}");
+            if (!string.IsNullOrEmpty(_line))
+            {
+                string displayLine = _line.TrimEnd();
+                Console.WriteLine($"{PositionNow.LineNumber,4} | {displayLine}");
+            }
         }
 
         private static void ReadNextLine()
         {
-            if (!_file.EndOfStream)
+            if (_file != null && !_file.EndOfStream)
             {
-                _line = _file.ReadLine() + " ";
+                _line = _file.ReadLine();
+                if (_line == null)
+                {
+                    IsEOF = true;
+                    End();
+                    return;
+                }
+
+                _line += " ";
                 _lastInLine = (byte)(_line.Length - 1);
-                Errors.Clear();
+                _currentLineErrors.Clear();
             }
             else
             {
@@ -121,36 +172,101 @@ namespace compiler
         private static void End()
         {
             Console.WriteLine("------------------------------------------------");
-            Console.WriteLine($"Компиляция завершена: ошибок — {_errCount}!");
-            _file.Close();
+            Console.WriteLine($"Компиляция завершена: ошибок — {_errCount}");
+            _file?.Close();
         }
 
-        private static void ListErrors()
+        private static void ListCurrentLineErrors()
         {
-            foreach (Err item in Errors)
+            foreach (Err item in _currentLineErrors)
             {
                 _errCount++;
-                string s = "**";
-
-                if (_errCount < 10)
-                {
-                    s += "0";
-                }
-                s += $"{_errCount}**";
+                string s = $"**{_errCount:D2}**";
 
                 int offset = 7 + item.ErrorPosition.CharNumber;
-                s = s.PadRight(offset, ' ');
+                if (offset > s.Length)
+                {
+                    s = s.PadRight(offset, ' ');
+                }
 
-                s += $"^ ошибка код {item.ErrorCode}";
+                string desc = GetErrorDescription(item.ErrorCode);
+                s += $"^ ошибка код {item.ErrorCode} ({desc})";
                 Console.WriteLine(s);
             }
+            _currentLineErrors.Clear();
         }
 
         public static void Error(byte errorCode, TextPosition position)
         {
-            if (Errors.Count <= MaxErrors)
+            Err newError = new Err(position, errorCode);
+
+            if (Errors.Count < MaxErrors)
             {
-                Errors.Add(new Err(position, errorCode));
+                Errors.Add(newError);
+            }
+
+            if (_currentLineErrors.Count < MaxErrorsPerLine)
+            {
+                _currentLineErrors.Add(newError);
+            }
+        }
+
+        public static string GetErrorDescription(byte errorCode)
+        {
+            switch (errorCode)
+            {
+                case 1:
+                    return "Недопустимый символ";
+                case 2: 
+                    return "Ожидался идентификатор";
+                case 4: 
+                    return "Ожидалась ')'";
+                case 5:
+                    return "Ожидалось ':'";
+                case 6:
+                    return "Синтаксическая ошибка / Лишние символы";
+                case 11:
+                    return "Ожидалась '['";
+                case 12:
+                    return "Ожидалось ']' или тип";
+                case 13:
+                    return "Ожидалось 'end'";
+                case 14:
+                    return "Ожидалась ';'";
+                case 15: 
+                    return "Ожидалась целая константа";
+                case 17: 
+                    return "Ожидалось 'begin'";
+                case 27:
+                    return "Ожидалось 'of'";
+                case 51:
+                    return "Ожидалось ':='";
+                case 52:
+                    return "Ожидалось 'then'";
+                case 53:
+                    return "Ожидалось 'until'";
+                case 54:
+                    return "Ожидалось 'do'";
+                case 55:
+                    return "Ожидалось 'to' или 'downto'";
+                case 58:
+                    return "Ошибка в выражении";
+                case 61: 
+                    return "Ожидалась '.' в конце";
+                case 74:
+                    return "Ожидалось '..'";
+                case 101:
+                    return "Повторное описание переменной";
+                case 102:
+                    return "Слишком длинный идентификатор";
+                case 104:
+                    return "Переменная не описана";
+                case 138:
+                    return "Переменная не является массивом";
+                case 203:
+                    return "Слишком длинное число / Переполнение";
+                default:
+                    return "Неизвестная ошибка";
             }
         }
     }
